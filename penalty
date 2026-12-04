@@ -1,3 +1,9 @@
+import sys
+import os
+sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+
+
+
 # -*- coding: utf-8 -*-
 """实验：改变危险惩罚强度，观察路径如何在「绕远」与「冒险」之间权衡。
 目的：讲清惩罚的定义、量纲、以及它怎样进入 g。"""
