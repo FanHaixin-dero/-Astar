@@ -1,0 +1,37 @@
+# -*- coding: utf-8 -*-
+"""实验：改变启发系数 h_weight，观察扩展节点数、路径代价、几何长度的变化。
+目的：用数据说明 0.7 这个保守系数是怎么取、为什么取。"""
+import astar_ship_route as m
+
+grid = m.SeaGrid(120.20, 121.50, 24.10, 25.40, res=0.02)
+START, GOAL = (24.30, 120.45), (25.16, 121.10)
+
+def path_cost(path, current_weight=0.35):
+    """复现主程序 g 的累加逻辑，算出这条路径的真实代价 g(终点)。"""
+    total = 0.0
+    for (y, x), (ny, nx) in zip(path, path[1:]):
+        lat0, lon0 = grid.grid_to_geo(y, x)
+        lat1, lon1 = grid.grid_to_geo(ny, nx)
+        dist = m.haversine_km(lat0, lon0, lat1, lon1)
+        north = (ny - y) * grid.res
+        bonus = current_weight * (north / grid.res) * (grid.current[ny, nx] / 1.2)
+        step = (dist + grid.danger[ny, nx]) * max(0.6, 1.0 - bonus)
+        total += step
+    return total
+
+print(f"{'h_weight':>9} | {'扩展节点':>8} | {'路径代价g':>10} | {'几何km':>8} | {'是否最优':>8}")
+print("-" * 58)
+base = None
+for hw in [0.0, 0.5, 0.6, 0.7, 0.8, 1.0, 1.2, 1.5]:
+    path, expanded = m.astar(grid, START, GOAL, h_weight=hw)
+    if not path:
+        print(f"{hw:>9.2f} | {'无路径':>8}")
+        continue
+    g = path_cost(path)
+    if base is None:
+        base = g
+    coords = [grid.grid_to_geo(y, x) for y, x in path]
+    geo = sum(m.haversine_km(coords[i][0], coords[i][1], coords[i+1][0], coords[i+1][1])
+              for i in range(len(coords)-1))
+    optimal = "是" if abs(g - base) < 1e-6 else f"否(+{g-base:.2f})"
+    print(f"{hw:>9.2f} | {expanded:>8} | {g:>10.2f} | {geo:>8.1f} | {optimal:>8}")

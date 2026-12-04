@@ -1,0 +1,39 @@
+# -*- coding: utf-8 -*-
+"""实验：改变危险惩罚强度，观察路径如何在「绕远」与「冒险」之间权衡。
+目的：讲清惩罚的定义、量纲、以及它怎样进入 g。"""
+import astar_ship_route as m
+
+grid = m.SeaGrid(120.20, 121.50, 24.10, 25.40, res=0.02)
+START, GOAL = (24.30, 120.45), (25.16, 121.10)
+
+# 保存原始 danger（原程序风场外圈 +=3.0，可能叠加），作为比例基准
+base = grid.danger.copy()
+ring_mask = base > 0                      # 物理上落在风场外圈环带的格子
+print(f"风场外圈环带格子数：{int(ring_mask.sum())}（共 {grid.ny*grid.nx} 格）\n")
+
+def path_g(path, cw=0.35):
+    """复现主程序 g 的累加：g = Σ[(dist + danger) × (1−折扣)]"""
+    total = 0.0
+    for (y, x), (ny, nx) in zip(path, path[1:]):
+        la0, lo0 = grid.grid_to_geo(y, x)
+        la1, lo1 = grid.grid_to_geo(ny, nx)
+        dist = m.haversine_km(la0, lo0, la1, lo1)
+        bonus = cw * (ny - y) * (grid.current[ny, nx] / 1.2)
+        total += (dist + grid.danger[ny, nx]) * max(0.6, 1.0 - bonus)
+    return total
+
+print(f"{'惩罚/km等效':>11} | {'扩展':>6} | {'代价g':>8} | {'几何km':>8} | {'穿环带格数':>10} | {'累计危险':>9}")
+print("-" * 68)
+for val in [0, 1, 3, 6, 10, 20, 50]:
+    grid.danger = base / 3.0 * val         # 按比例缩放，保留叠加结构
+    path, exp = m.astar(grid, START, GOAL)
+    if not path:
+        print(f"{val:>11} | {'无路径':>6}")
+        continue
+    coords = [grid.grid_to_geo(y, x) for y, x in path]
+    geo = sum(m.haversine_km(coords[i][0], coords[i][1],
+                             coords[i+1][0], coords[i+1][1])
+              for i in range(len(coords)-1))
+    ring = sum(1 for y, x in path if ring_mask[y, x])
+    drisk = sum(grid.danger[y, x] for y, x in path)
+    print(f"{val:>11} | {exp:>6} | {path_g(path):>8.2f} | {geo:>8.1f} | {ring:>10} | {drisk:>9.1f}")

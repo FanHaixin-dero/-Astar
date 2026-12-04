@@ -1,0 +1,129 @@
+# -*- coding: utf-8 -*-
+"""
+A* 船舶航线规划 —— 从台中港到台北港（教学完整版）
+============================================================
+运行：python3.11 astar_ship_route.py
+依赖：numpy, matplotlib（沙箱已预装）
+
+本程序把"连续海图 -> 栅格 -> 加权代价 -> A* 搜索 -> 可用航点"的
+完整链路写成代码。每一节都对应老师讲解的一关，注释逐行说明。
+
+重要：这是教学简化模型，产出的候选航线不可替代官方海图与船长决策。
+"""
+
+import math                      # 数学函数：sin/cos/asin/sqrt
+import heapq                     # 优先队列：A* 的 open 表
+import numpy as np               # 数组：存放栅格
+import matplotlib                # 绘图
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+from matplotlib.patches import Patch
+
+# 中文字体：用绝对路径注册，避免 matplotlib 找不到字体名
+from matplotlib import font_manager as fm
+FONT_PATH = "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc"
+fm.fontManager.addfont(FONT_PATH)
+plt.rcParams["font.family"] = fm.FontProperties(fname=FONT_PATH).get_name()
+plt.rcParams["axes.unicode_minus"] = False
+
+# ============================================================
+# 第 1 关 · 球面距离：把地球表面的距离算对
+# ============================================================
+EARTH_R_KM = 6371.0              # 地球平均半径（公里）
+
+def haversine_km(lat1, lon1, lat2, lon2):
+    """半正矢公式：返回两个经纬度点之间沿球面的最短距离（公里）。
+    关键点：经纬度是球面坐标，不能当直角坐标直接用勾股定理。"""
+    p1, p2 = math.radians(lat1), math.radians(lat2)        # 纬度转弧度
+    dphi = math.radians(lat2 - lat1)                       # 纬度差
+    dlam = math.radians(lon2 - lon1)                       # 经度差
+    a = math.sin(dphi/2)**2 + math.cos(p1)*math.cos(p2)*math.sin(dlam/2)**2
+    return 2 * EARTH_R_KM * math.asin(math.sqrt(a))        # 大圆劣弧长度
+
+
+# ============================================================
+# 第 2 关 · 环境建模：把连续海域切成可搜索的栅格
+# ============================================================
+class SeaGrid:
+    """海域栅格类：负责坐标转换、可航性判定、海流与危险代价。"""
+
+    def __init__(self, lon_min, lon_max, lat_min, lat_max, res=0.02):
+        self.lon_min, self.lon_max = lon_min, lon_max
+        self.lat_min, self.lat_max = lat_min, lat_max
+        self.res = res                                      # 每格角度（度）
+        # 网格尺寸：列数 nx 对应经度方向，行数 ny 对应纬度方向
+        self.nx = int(round((lon_max - lon_min) / res)) + 1
+        self.ny = int(round((lat_max - lat_min) / res)) + 1
+        # 三张矩阵：可航标志、海流速度(节)、危险代价
+        self.navigable = np.ones((self.ny, self.nx), dtype=bool)
+        self.current  = np.zeros((self.ny, self.nx), dtype=float)
+        self.danger   = np.zeros((self.ny, self.nx), dtype=float)
+        # 离岸风场（简化的风机阵列禁入区）：(中心经度,中心纬度,半径°)
+        self.wind_farms = [
+            (120.78, 24.62, 0.10),
+            (120.86, 24.82, 0.09),
+            (120.70, 24.52, 0.08),
+        ]
+        self._build()
+
+    # ---- 海岸线：给定纬度返回海岸经度（海岸以东是陆地）----
+    def coast_lon(self, lat):
+        # 用几个控制点做线性插值，近似台湾地区西海岸由南向北的走向
+        pts = [(24.10,120.42),(24.30,120.50),(24.55,120.62),
+               (24.75,120.72),(24.95,120.90),(25.10,121.05),
+               (25.25,121.30),(25.45,121.42)]
+        for (la0,lo0),(la1,lo1) in zip(pts, pts[1:]):
+            if la0 <= lat <= la1:
+                t = (lat - la0)/(la1 - la0)
+                return lo0 + t*(lo1 - lo0)
+        return pts[-1][1]
+
+    # ---- 坐标转换：经纬度 <-> 栅格行列 ----
+    def geo_to_grid(self, lat, lon):
+        ix = int(round((lon - self.lon_min)/self.res))
+        iy = int(round((lat - self.lat_min)/self.res))
+        return iy, ix                                       # 注意：行=纬度，列=经度
+
+    def grid_to_geo(self, iy, ix):
+        return self.lat_min + iy*self.res, self.lon_min + ix*self.res
+
+    # ---- 距离某点的离岸距离（用海岸经度差近似，°）----
+    def offshore_deg(self, lat, lon):
+        return self.coast_lon(lat) - lon                    # 海在西侧，值为正
+
+    # ---- 构建三张栅格矩阵 ----
+    def _build(self):
+        for iy in range(self.ny):
+            for ix in range(self.nx):
+                lat, lon = self.grid_to_geo(iy, ix)
+                off = self.offshore_deg(lat, lon)
+                # ① 可航性：海岸以东(off<0)不可航；极近岸浅水(off<0.03)不可航
+                if off < 0.03:
+                    self.navigable[iy, ix] = False
+                # 风场核心不可航，外圈给危险代价
+                for cx, cy, r in self.wind_farms:
+                    d = math.hypot(lon-cx, lat-cy)
+                    if d <= r:
+                        self.navigable[iy, ix] = False
+                    elif d <= r*1.8:
+                        self.danger[iy, ix] += 3.0           # 危险惩罚（ km 等效）
+                # ② 海流：近岸由南向北的北洋流，离岸越远越弱（节）
+                self.current[iy, ix] = max(0.0, 1.2 - off*4.0)
+
+
+# ============================================================
+# 第 3 关 · A* 核心：f = g + h 的搜索
+# ============================================================
+def astar(grid, start_ll, goal_ll, current_weight=0.35, h_weight=0.70):
+    """
+    在栅格上用 A* 找最低代价路径。
+    start_ll/goal_ll: (lat, lon)
+    current_weight: 顺流折扣强度；h_weight: 启发函数保守系数(保证可采纳)
+    """
+    sy, sx = grid.geo_to_grid(*start_ll)
+    gy, gx = grid.geo_to_grid(*goal_ll)
+
+    # open 表：优先队列，元素 (f, g, 节点)；closed 表：已定节点集合
+    open_heap = []
+    g_score = {}                                            # 节点 -> 已知最小 g
+    came_from = {}                    

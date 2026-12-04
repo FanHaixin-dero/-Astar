@@ -1,0 +1,73 @@
+# -*- coding: utf-8 -*-
+"""后处理可视化：对比 A* 原始格点路径（锯齿）与抽稀后的航点（平滑直线段）。
+用局部放大展示锯齿从何而来。"""
+import astar_ship_route as m
+import numpy as np
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+from matplotlib import font_manager as fm
+from matplotlib.patches import Circle
+
+FONT_PATH = "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc"
+fm.fontManager.addfont(FONT_PATH)
+plt.rcParams["font.family"] = fm.FontProperties(fname=FONT_PATH).get_name()
+plt.rcParams["axes.unicode_minus"] = False
+
+grid = m.SeaGrid(120.20, 121.50, 24.10, 25.40, res=0.02)
+S, G = (24.30, 120.45), (25.16, 121.10)
+path, _ = m.astar(grid, S, G)
+coords = [grid.grid_to_geo(y, x) for y, x in path]           # 51 个原始格点(纬度,经度)
+wp = m.simplify_path(grid, path, keep_every=4)               # 14 个抽稀航点
+
+fig, axes = plt.subplots(1, 2, figsize=(14, 6.5))
+
+# ---------- 左图：全程对比 ----------
+ax = axes[0]
+base = np.where(~grid.navigable, 2, 0)
+cmap = matplotlib.colors.ListedColormap(["#eef6fd", "#f7d7d7"])
+lons = np.linspace(grid.lon_min, grid.lon_max, grid.nx)
+lats = np.linspace(grid.lat_min, grid.lat_max, grid.ny)
+Lon, Lat = np.meshgrid(lons, lats)
+ax.pcolormesh(Lon, Lat, base, cmap=cmap, shading="auto", alpha=0.9)
+for cx, cy, r in grid.wind_farms:
+    ax.add_patch(Circle((cx, cy), r, color="#c58ae0", alpha=0.6))
+coast_lats = np.linspace(grid.lat_min, grid.lat_max, 200)
+ax.plot([grid.coast_lon(la) for la in coast_lats], coast_lats, color="#8b5a2b", lw=2)
+# 原始格点（细灰线 + 小点）
+ax.plot([c[1] for c in coords], [c[0] for c in coords], color="#9aa5b1", lw=1,
+        marker="o", markersize=2.2, label=f"原始格点 {len(coords)} 个")
+# 抽稀航点（粗红线 + 大点）
+ax.plot([w[1] for w in wp], [w[0] for w in wp], color="#d62728", lw=2.4,
+        marker="o", markersize=5, label=f"抽稀航点 {len(wp)} 个")
+ax.set_title("全程：51 格点 → 14 航点", fontsize=12)
+ax.set_xlabel("经度 (°E)"); ax.set_ylabel("纬度 (°N)")
+ax.legend(loc="upper left", fontsize=9)
+ax.set_xlim(grid.lon_min, grid.lon_max); ax.set_ylim(grid.lat_min, grid.lat_max)
+
+# ---------- 右图：局部放大看锯齿 ----------
+ax = axes[1]
+# 取原始路径前 26 个点做局部放大
+seg = coords[:26]
+ax.plot([c[1] for c in seg], [c[0] for c in seg], color="#9aa5b1", lw=1.2,
+        marker="o", markersize=4, label="原始格点（8邻域锯齿）")
+# 抽稀后落在此区间的航点
+wp_seg = [w for w in wp if w[0] <= seg[-1][0] + 0.01]
+ax.plot([w[1] for w in wp_seg], [w[0] for w in wp_seg], color="#d62728", lw=2.6,
+        marker="s", markersize=7, label="抽稀后（直线段）")
+# 标注锯齿特征：找纬度不变的横移步
+for i in range(len(seg)-1):
+    if abs(seg[i+1][0]-seg[i][0]) < 1e-9:      # 纬度相同 → 纯横移
+        ax.annotate("横移", (seg[i][1], seg[i][0]), xytext=(6, 8),
+                    textcoords="offset points", fontsize=8, color="#7a5c00")
+ax.set_title("局部放大：锯齿从哪来（8邻域栅格离散）", fontsize=12)
+ax.set_xlabel("经度 (°E)"); ax.set_ylabel("纬度 (°N)")
+ax.legend(loc="lower right", fontsize=9)
+ax.grid(alpha=0.25)
+
+fig.suptitle("后处理：把算法路径变成可航海图作业", fontsize=14, y=0.995)
+fig.tight_layout()
+out = "/workspace/astar_ship/postprocess_result.png"
+fig.savefig(out, dpi=140)
+print(f"[输出] {out}")
+print(f"原始格点 {len(coords)} 个，抽稀航点 {len(wp)} 个，压缩比 {len(coords)/len(wp):.1f}:1")
